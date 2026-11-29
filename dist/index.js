@@ -7392,8 +7392,8 @@ var BRAND = {
   sourceActionRef: "chaffbroom/chaffbroom/tollbook@v0",
   /** Default config file name, at the repository root. */
   configFile: ".tollbook.yml",
-  version: "0.4.0",
-  userAgent: "chaffbroom-tollbook/0.4.0 (+https://github.com/chaffbroom/chaffbroom/tree/main/tollbook#readme)",
+  version: "0.4.1",
+  userAgent: "chaffbroom-tollbook/0.4.1 (+https://github.com/chaffbroom/chaffbroom/tree/main/tollbook#readme)",
   /**
    * Hidden HTML comment that starts the sticky PR comment. The comment is ours only when it
    * starts with this AND was written by the identity we post as. Changing it orphans old comments.
@@ -8315,9 +8315,13 @@ var BitbucketCi = class {
     return { number: pr.id, sourceBranch: pr.source?.branch?.name ?? "", createdAt: pr.created_on };
   }
   async findOpenChange(branch) {
-    const q = `source.branch.name = ${JSON.stringify(branch)} AND state = "OPEN"`;
+    const q = `source.branch.name = ${JSON.stringify(branch)} AND source.repository.full_name = ${JSON.stringify(this.path)} AND state = "OPEN"`;
     const res = await this.get(`${this.repo}/pullrequests${qs({ q, sort: "-created_on", pagelen: 5 })}`);
-    return (res?.values ?? []).find((p) => p.source?.branch?.name === branch)?.id;
+    return (res?.values ?? []).find((p) => p.source?.branch?.name === branch && this.ours(p))?.id;
+  }
+  /** A PR from this repository, not from a fork with a branch of the same name. */
+  ours(p) {
+    return p.source?.repository?.full_name?.toLowerCase() === this.path.toLowerCase();
   }
   async steps(p) {
     const workflow = selectorName(p);
@@ -8367,7 +8371,7 @@ var BitbucketCi = class {
     if (pipelines.some((p) => p.target?.pullrequest?.id === void 0 && p.target?.ref_type === "branch")) {
       try {
         const q = `updated_on >= ${sinceDate}T00:00:00+00:00`;
-        pulls = await this.pages(`${this.repo}/pullrequests${qs({ q, pagelen: 50 })}&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`, 1e3);
+        pulls = (await this.pages(`${this.repo}/pullrequests${qs({ q, pagelen: 50 })}&state=OPEN&state=MERGED&state=DECLINED&state=SUPERSEDED`, 1e3)).filter((x) => this.ours(x));
       } catch (e) {
         warnings.push(`Branch pipelines not matched to pull requests (could not list pull requests: ${e.message.split("\n")[0]?.slice(0, 200)})`);
       }
@@ -8501,8 +8505,8 @@ var GitLabCi = class {
     return { number: mr.iid, sourceBranch: mr.source_branch, createdAt: mr.created_at };
   }
   async findOpenChange(branch) {
-    const list = await this.get(`${this.project}/merge_requests${qs({ source_branch: branch, state: "opened", order_by: "created_at", sort: "desc", per_page: 5 })}`);
-    return (list ?? []).find((m) => m.source_branch === branch)?.iid;
+    const [id, list] = await Promise.all([this.projectId(), this.get(`${this.project}/merge_requests${qs({ source_branch: branch, state: "opened", order_by: "created_at", sort: "desc", per_page: 20 })}`)]);
+    return (list ?? []).find((m) => m.source_branch === branch && id !== void 0 && m.source_project_id === id)?.iid;
   }
   /** The pipeline's jobs, retried ones included, and the jobs of its child pipelines (same project, 3 levels). */
   async pipelineJobs(p, depth = 0) {
@@ -8559,7 +8563,8 @@ var GitLabCi = class {
     let mrs = [];
     if (branchRuns.length) {
       try {
-        mrs = await this.pages("/merge_requests", { state: "all", updated_after: since, order_by: "updated_at", sort: "desc" }, 1e3);
+        const id = await this.projectId();
+        mrs = (await this.pages("/merge_requests", { state: "all", updated_after: since, order_by: "updated_at", sort: "desc" }, 1e3)).filter((m) => id !== void 0 && m.source_project_id === id);
       } catch (e) {
         warnings.push(`Branch pipelines not matched to merge requests (could not list merge requests: ${e.message.split("\n")[0]?.slice(0, 200)})`);
       }
